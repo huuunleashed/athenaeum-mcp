@@ -22,3 +22,10 @@ scripts/_probe_out/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# Local MCP client configs (machine-specific - never commit)
+.mcp.json
+.cursor/mcp.json
+opencode.json
+.gemini/settings.json
+.vscode/settings.json
