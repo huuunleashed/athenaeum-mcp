@@ -148,6 +148,19 @@ servers.
 
 Every data tool supports `response_format: "markdown"` (default) or `"json"`.
 
+Record IDs use `pmid:` when a PMID is present, including records that also have
+a DOI. This keeps signed correspondence units distinct across JSON and CSL
+exports; the formal DOI and citation fields remain unchanged. Records without a
+PMID retain the existing DOI/arXiv/OpenAlex/title fallback. This changes the
+normalized `id` of DOI-plus-PMID records from `doi:` to `pmid:`.
+
+When metadata enrichment reveals several PMIDs sharing one DOI, a DOI-only
+record remains separate. DOI lookup returns that coarse record if available;
+otherwise it reports ambiguity and asks for a specific `pmid:` identifier.
+Batch citation resolution skips unresolved or ambiguous identifiers while
+retaining the other results. A single resolver result does not establish that
+all correspondence under a DOI has been enumerated.
+
 ---
 
 ## Honesty by design

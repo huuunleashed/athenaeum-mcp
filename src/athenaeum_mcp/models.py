@@ -83,15 +83,20 @@ class Work(BaseModel):
     # ----- helpers ---------------------------------------------------------
     @property
     def best_id(self) -> str:
-        """Canonical identifier, preferring DOI."""
+        """Stable record identifier: PMID distinguishes units sharing a DOI.
+
+        PMID-bearing records use ``pmid:`` even when a DOI is available. The DOI
+        remains unchanged in ``ids()`` and formal citations. Without a PMID the
+        existing DOI/arXiv/OpenAlex/title fallback is preserved.
+        """
+        if self.pmid:
+            return f"pmid:{self.pmid}"
         if self.doi:
             return f"doi:{self.doi}"
         if self.arxiv_id:
             return f"arxiv:{self.arxiv_id}"
         if self.openalex_id:
             return self.openalex_id
-        if self.pmid:
-            return f"pmid:{self.pmid}"
         return self.title or "unknown"
 
     @property
