@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .analysis import analyse_corpus, classify_work, detect_rigor
-from .dedup import merge_works
+from .dedup import merge_work_groups, merge_works
 from .models import AuthorProfile, Venue, Work
 from .providers import (
     SEARCH_PROVIDERS,
@@ -38,15 +38,15 @@ _GRAPH_MAX_NODES = 60
 # Search
 # --------------------------------------------------------------------------- #
 def _rrf_key(work: Work) -> str:
-    return work.doi or title_key(work.title)
+    return work.best_id if work.doi or work.pmid or work.arxiv_id or work.openalex_id else title_key(work.title)
 
 
-def _rrf_scores(batches: list[list[Work]]) -> dict[str, float]:
+def _rrf_scores(batches: list[list[Work]], identities: dict[int, str] | None = None) -> dict[str, float]:
     """Reciprocal Rank Fusion across provider result lists (SearXNG-style)."""
     scores: dict[str, float] = {}
     for batch in batches:
         for rank, work in enumerate(batch):
-            key = _rrf_key(work)
+            key = identities.get(id(work), _rrf_key(work)) if identities is not None else _rrf_key(work)
             if not key:
                 continue
             scores[key] = scores.get(key, 0.0) + 1.0 / (_RRF_K + rank + 1)
@@ -80,10 +80,11 @@ async def meta_search(
             return []
 
     batches = await asyncio.gather(*(_safe(n, p) for n, p in chosen))
-    rrf = _rrf_scores(batches)
-
     flat = [w for batch in batches for w in batch]
-    merged = merge_works(flat)
+    groups = merge_work_groups(flat)
+    merged = [work for work, _members in groups]
+    identities = {id(member): _rrf_key(work) for work, members in groups for member in members}
+    rrf = _rrf_scores(batches, identities)
 
     if open_access_only:
         merged = [w for w in merged if w.is_oa is not False or w.pdf_url]
@@ -119,12 +120,29 @@ async def search_provider(
 # --------------------------------------------------------------------------- #
 # Metadata
 # --------------------------------------------------------------------------- #
+class AmbiguousWorkError(ValueError):
+    """The requested DOI cannot identify one of several signed PubMed units."""
+
+
 async def get_work(identifier: str, *, enrich: bool = True) -> Work | None:
-    """Resolve a work by any identifier, optionally merging across providers."""
+    """Resolve metadata, preserving an explicitly requested PMID/PMCID.
+
+    For a DOI shared by distinct PMIDs, return an available coarse DOI record;
+    otherwise raise AmbiguousWorkError rather than silently choose one unit.
+    """
     kind, ident_value = detect_identifier(identifier)
+
+    def matches_requested_unit(work: Work) -> bool:
+        if kind == "pmid":
+            return work.pmid == ident_value
+        if kind == "pmcid":
+            return bool(work.pmcid and work.pmcid.upper() == ident_value)
+        return True
 
     # Primary resolver depends on the id kind.
     primary = await openalex.get_work(identifier)
+    if primary and not matches_requested_unit(primary):
+        primary = None
 
     if not enrich:
         if primary:
@@ -150,13 +168,13 @@ async def get_work(identifier: str, *, enrich: bool = True) -> Work | None:
     if tasks:
         extra = await asyncio.gather(*tasks, return_exceptions=True)
         for item in extra:
-            if isinstance(item, Work):
+            if isinstance(item, Work) and matches_requested_unit(item):
                 candidates.append(item)
 
     if not candidates:
         # last resort: arXiv direct
         ax = await arxiv.get_work(identifier)
-        if ax:
+        if ax and matches_requested_unit(ax):
             candidates.append(ax)
 
     if not candidates:
@@ -164,6 +182,11 @@ async def get_work(identifier: str, *, enrich: bool = True) -> Work | None:
     if len(candidates) == 1:
         return candidates[0]
     merged = merge_works(candidates)
+    if kind == "doi" and len({w.pmid for w in merged if w.pmid}) > 1:
+        coarse = next((w for w in merged if w.doi == ident_value and not w.pmid), None)
+        if coarse:
+            return coarse
+        raise AmbiguousWorkError("Multiple PubMed records share this DOI; resolve a specific pmid: identifier.")
     return merged[0] if merged else candidates[0]
 
 
@@ -623,7 +646,14 @@ async def research_consensus(topic: str, *, limit: int = 40) -> dict[str, Any]:
 # Citation export
 # --------------------------------------------------------------------------- #
 async def resolve_works(identifiers: list[str]) -> list[Work]:
-    results = await asyncio.gather(*(get_work(i, enrich=False) for i in identifiers))
+    """Resolve a batch without letting one ambiguous DOI discard other works."""
+    async def resolve(identifier: str) -> Work | None:
+        try:
+            return await get_work(identifier, enrich=False)
+        except AmbiguousWorkError:
+            return None
+
+    results = await asyncio.gather(*(resolve(i) for i in identifiers))
     return [w for w in results if w is not None]
 
 
